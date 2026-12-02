@@ -645,29 +645,6 @@ export function findSendButton(options: { includeDisabled?: boolean } = {}): HTM
   return candidates[0]?.button ?? null;
 }
 
-export function findAttachButton(): HTMLElement | null {
-  const adapter = getActiveAdapter();
-  const input = findChatInput()?.element ?? null;
-  const scope = input ? scopeFor(input) : null;
-  for (const selector of adapter.attachSelectors) {
-    let candidates: HTMLElement[];
-    try {
-      candidates = queryAll(selector);
-    } catch {
-      continue;
-    }
-    const ordered = scope
-      ? [...candidates.filter((button) => scope.contains(button)), ...candidates]
-      : candidates;
-    for (const button of ordered) {
-      if (isVisible(button, 4, 4)) return button;
-    }
-  }
-  return null;
-}
-
-
-
 /* ── text and responses ─────────────────────────────────────────────────── */
 
 /** Current text of the prompt box, or '' when it cannot be read. */

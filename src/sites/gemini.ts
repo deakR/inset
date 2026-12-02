@@ -30,12 +30,6 @@ export const geminiAdapter: SiteAdapter = {
     'button[aria-label^="Send" i]',
     'button[aria-label*="send message" i]',
   ],
-  attachSelectors: [
-    '.leading-actions-wrapper button',
-    'button[aria-label*="Add files" i]',
-    'button[aria-label*="attach" i]',
-    'button[aria-label*="plus" i]',
-  ],
   composerSelectors: ['.text-input-field', '.input-area', 'chat-window'],
   theme: { accent: '#1a73e8', accentDark: '#8ab4f8' },
   copy: { sent: 'Sent to Gemini', insertHint: 'Insert into the prompt box' },
@@ -46,23 +40,5 @@ export const geminiAdapter: SiteAdapter = {
     const row = main?.parentElement ?? null;
     const dockable = row instanceof HTMLElement && row !== box && box.contains(row);
     return { box, row: dockable ? row : null, dockable };
-  },
-  launcherSlot(input) {
-    const box = input.closest('.text-input-field');
-    if (!(box instanceof HTMLElement)) return null;
-    // Keep the chip on the left, next to Gemini's own attach control. The
-    // leading row is anchored to the left edge, so buttons growing at the other
-    // end cannot drag the chip sideways.
-    const leading = box.querySelector<HTMLElement>('.leading-actions-wrapper');
-    const leadingRect = leading?.getBoundingClientRect();
-    if (leading && leadingRect && leadingRect.width > 0 && leadingRect.height > 0) {
-      return { container: leading, edge: 'start' };
-    }
-    // If the leading row is unavailable, stay on the left side of the trailing
-    // controls rather than jumping to the composer's far right.
-    const trailing = box.querySelector<HTMLElement>('.trailing-actions-wrapper');
-    const trailingRect = trailing?.getBoundingClientRect();
-    if (!trailing || !trailingRect || trailingRect.width === 0 || trailingRect.height === 0) return null;
-    return { container: trailing, edge: 'start' };
   },
 };

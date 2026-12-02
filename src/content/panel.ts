@@ -21,14 +21,12 @@ import {
   saveSettings,
   type Settings,
 } from '../shared/settings';
-import type { AdapterSlot, SiteAdapter } from '../sites/types';
+import type { SiteAdapter } from '../sites/types';
 import {
-  findAttachButton,
   findChatInput,
   findComposerBox,
   findComposerDock,
   findInputContainer,
-  findSendButton,
   hasRepairDescriptor,
   loadRepairDescriptor,
   rememberFocusedComposer,
@@ -48,7 +46,7 @@ import {
 import { startPicker } from './picker';
 import panelStyles from './panel.css';
 
-/** Launcher chip: normally an inline child of the composer's action row. */
+/** Launcher button: viewport-anchored in the bottom-right corner. */
 const LAUNCHER_HOST_ID = 'gci-root';
 /** Toast: always a viewport-anchored overlay. */
 const OVERLAY_HOST_ID = 'gci-overlay';
@@ -86,7 +84,6 @@ let adapter: SiteAdapter = {
   supportsDock: false,
   inputSelectors: [],
   sendSelectors: [],
-  attachSelectors: [],
   composerSelectors: [],
   theme: { accent: '#1a73e8', accentDark: '#8ab4f8' },
   copy: { sent: 'Sent', insertHint: 'Insert into the prompt box' },
@@ -185,8 +182,8 @@ function nextPaint(count = 1): Promise<void> {
  * Content-Security-Policy. The same values live in the stylesheet's :host rule,
  * so a stricter host page still can't disturb the layout.
  *
- * Three hosts on purpose. The launcher should live in the composer's own
- * action row; the toast has to stay anchored to the viewport; the panel moves
+ * Three hosts on purpose. The launcher sits in the bottom-right viewport
+ * corner; the toast has to stay anchored to the viewport; the panel moves
  * between the composer and the overlay.
  */
 const HOST_PROPS = [
@@ -202,19 +199,14 @@ const HOST_PROPS = [
   'grid-column',
   'pointer-events',
   'display',
-  'flex',
   'align-items',
   'justify-content',
-  'vertical-align',
-  'margin',
-  'padding',
-  'transform',
 ] as const;
 
-function applyHostStyles(node: HTMLElement, mode: 'overlay' | 'docked' | 'inline' | 'floating'): void {
+function applyHostStyles(node: HTMLElement, mode: 'overlay' | 'docked' | 'floating'): void {
   const style = node.style;
   for (const property of HOST_PROPS) style.removeProperty(property);
-  node.classList.remove('gci-inline', 'gci-floating');
+  node.classList.remove('gci-floating');
 
   if (mode === 'overlay') {
     style.setProperty('pointer-events', 'none', 'important');
@@ -235,28 +227,8 @@ function applyHostStyles(node: HTMLElement, mode: 'overlay' | 'docked' | 'inline
     return;
   }
 
-  if (mode === 'inline') {
-    // The browser lays this host out as a flex item of the composer actions.
-    // No coordinates, no chase loop, no slide animation.
-    node.classList.add('gci-inline');
-    style.setProperty('pointer-events', 'auto', 'important');
-    style.setProperty('position', 'static', 'important');
-    style.setProperty('display', 'inline-flex', 'important');
-    style.setProperty('align-items', 'center', 'important');
-    style.setProperty('justify-content', 'center', 'important');
-    style.setProperty('vertical-align', 'middle', 'important');
-    style.setProperty('width', '30px', 'important');
-    style.setProperty('height', '30px', 'important');
-    style.setProperty('flex', '0 0 auto', 'important');
-    style.setProperty('margin', '0', 'important');
-    style.setProperty('padding', '0', 'important');
-    style.setProperty('z-index', 'auto', 'important');
-    return;
-  }
-
-  // Floating fallback: one deterministic viewport corner, no chasing. `inset`
-  // from the stylesheet's :host rule must be cleared or left/top win over
-  // right/bottom and the chip parks at 0,0.
+  // Bottom-right viewport corner. `inset` from the stylesheet's :host rule
+  // must be cleared or left/top win over right/bottom and the chip parks at 0,0.
   node.classList.add('gci-floating');
   style.setProperty('pointer-events', 'auto', 'important');
   style.setProperty('position', 'fixed', 'important');
@@ -404,517 +376,32 @@ function buildLauncher(root: ShadowRoot): void {
   applyAdapterTheme();
 }
 
-type LauncherEdge = 'start' | 'end';
-
-interface LauncherSlotCandidate {
-  container: HTMLElement;
-  edge: LauncherEdge;
-  score: number;
-  source: string;
-}
-
-interface LauncherPlacement {
-  /** The composer box, not the editable: the textarea can be replaced while the composer stays. */
-  composer: HTMLElement;
-  mode: 'inline' | 'floating';
-  container: HTMLElement | null;
-  /**
-   * The end of the row the chip owns. Rows are laid out against one edge of the
-   * composer; pinning the chip to that same edge means host controls that come
-   * and go at the other end (Gemini's mic/send swap, ChatGPT's accessory) can
-   * never drag it sideways.
-   */
-  edge: LauncherEdge;
-  /**
-   * Where the row came from. An adapter row is authoritative and is never
-   * replaced by a guessed row; a scored row is only a fallback for a site
-   * without an adapter slot (or a slot that never appeared).
-   */
-  source: 'adapter' | 'scored' | 'floating';
-}
-
-let launcherPlacement: LauncherPlacement | null = null;
-let launcherRetryTimer: number | undefined;
-/** When the locked row stopped being visible, so a real layout change can win. */
-let launcherHiddenSince = 0;
-/** A host rebuild detaches the old row for a frame; do not re-score that frame. */
-let launcherRowGoneSince = 0;
-/** The composer the current warm-up window belongs to. */
-let launcherComposer: HTMLElement | null = null;
-/**
- * The adapter's own action row is the only correct place for the chip. On a
- * cold page load that row can appear a beat after the editable does; scoring
- * fallbacks in that window used to lock the chip into a different row, so the
- * next reload could land somewhere else. Wait for the adapter row instead.
- */
-const PREFERRED_SLOT_GRACE_MS = 1000;
-let launcherWarmupUntil = 0;
-/** One placement window per page load; composer rebuilds must not restart it. */
-let launcherWarmupStarted = false;
-/** The warm-up expired once; stop hiding the chip and allow a fallback. */
-let preferredSlotGivenUp = false;
-
-/**
- * A page menu or tooltip can cover the chip for a second without the chip's
- * row having changed. Keep the placement and retry instead of moving the chip
- * to another side, which is what made it appear to "jump" on ChatGPT.
- */
-function scheduleLauncherRetry(delay = 500): void {
-  if (launcherRetryTimer) return;
-  launcherRetryTimer = window.setTimeout(() => {
-    launcherRetryTimer = undefined;
-    mountLauncher();
-  }, delay);
-}
-
-function composerFor(input: HTMLElement): HTMLElement {
-  return findComposerBox(input) ?? findInputContainer(input);
-}
-
-function isOurNode(node: Element | null): boolean {
-  return Boolean(node && (node === launcherHost || node.id.startsWith('gci-')));
-}
-
-/** Visible children the host page owns. Our chip is not part of the row's geometry. */
-function rowChildren(container: HTMLElement): Element[] {
-  return Array.from(container.children).filter(
-    (child) => !isOurNode(child) && child.getClientRects().length > 0,
-  );
-}
-
-/** Put the chip at the requested end, in flow, with the browser doing the layout. */
-function insertAtEdge(host: HTMLElement, container: HTMLElement, edge: LauncherEdge): void {
-  if (edge === 'end') {
-    container.appendChild(host);
-    return;
-  }
-  container.insertBefore(host, rowChildren(container)[0] ?? null);
-}
-
-function isAtEdge(host: HTMLElement, container: HTMLElement, edge: LauncherEdge): boolean {
-  if (host.parentElement !== container) return false;
-  let sibling = edge === 'start' ? host.previousElementSibling : host.nextElementSibling;
-  while (sibling) {
-    // A hidden anchor/sentinel at the end of the row does not count as a control
-    // the chip must stay ahead of.
-    if (!isOurNode(sibling) && sibling.getClientRects().length > 0) return false;
-    sibling = edge === 'start' ? sibling.previousElementSibling : sibling.nextElementSibling;
-  }
-  return true;
-}
-
-function isPotentialSlot(
-  container: HTMLElement | null,
-  input: HTMLElement,
-  composer: HTMLElement,
-): container is HTMLElement {
-  if (!container || !container.isConnected) return false;
-  if (container === input || container.contains(input)) return false;
-  if (container === document.body || container === document.documentElement) return false;
-  if (container.closest('#gci-root, #gci-inbox, #gci-overlay, #gci-picker')) return false;
-  const root = container.getRootNode();
-  if (root instanceof ShadowRoot && /^gci-/.test(root.host?.id ?? '')) return false;
-  if (container.matches('button, [role="button"]') || container.tagName.includes('-')) {
-    return false;
-  }
-  const label = `${container.getAttribute('data-slot') ?? ''} ${container.className?.toString() ?? ''}`.toLowerCase();
-  if (/accessory|overlay|backdrop|tooltip|popover|dropdown-menu/.test(label)) return false;
-
-  const rect = container.getBoundingClientRect();
-  if (rect.width < 24 || rect.height < 12) return false;
-  if (rect.bottom < 0 || rect.top > window.innerHeight) return false;
-
-  const style = getComputedStyle(container);
-  if (style.display === 'contents' || style.visibility === 'hidden') return false;
-  if (style.pointerEvents === 'none') return false;
-
-  // Keep candidate rows in the composer's neighbourhood, even when the page
-  // has sidebars with their own action buttons.
-  if (container !== composer && !composer.contains(container)) {
-    const composerRect = composer.getBoundingClientRect();
-    if (
-      rect.bottom < composerRect.top - 140 ||
-      rect.top > composerRect.bottom + 140
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function addSlotCandidate(
-  candidates: Map<HTMLElement, LauncherSlotCandidate>,
-  container: HTMLElement | null,
-  input: HTMLElement,
-  composer: HTMLElement,
-  score: number,
-  source: string,
-  edge: LauncherEdge = 'start',
-): void {
-  if (!isPotentialSlot(container, input, composer)) return;
-  const current = candidates.get(container);
-  if (current && current.score >= score) return;
-  candidates.set(container, {
-    container,
-    edge,
-    score,
-    source,
-  });
-}
-
-/**
- * Find every plausible action row around the composer, best first:
- *   adapter hint → labelled trailing/action row → send row → attach row →
- *   any compact row containing buttons.
- *
- * Candidates are validated by an actual hit test in `mountLauncher`; a row
- * that is covered by a page overlay is rejected and the next one is tried.
- */
-function collectLauncherCandidates(input: HTMLElement): LauncherSlotCandidate[] {
-  const composer = composerFor(input);
-  const candidates = new Map<HTMLElement, LauncherSlotCandidate>();
-
-  const custom = adapter.launcherSlot?.(input);
-  if (custom) {
-    addSlotCandidate(candidates, custom.container, input, composer, 120, 'adapter', custom.edge);
-  }
-
-  const send = findSendButton({ includeDisabled: true });
-  if (send) {
-    let node: HTMLElement | null = send.parentElement;
-    for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
-      addSlotCandidate(candidates, node, input, composer, 80 - depth * 8, 'send');
-    }
-  }
-
-  const attach = findAttachButton();
-  if (attach) {
-    let node: HTMLElement | null = attach.parentElement;
-    for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
-      // The chip needs room for a 30px control. A single-button 36px cell would
-      // push its host button out of place; those sites use the send row instead.
-      if (node.getBoundingClientRect().width < 60) continue;
-      addSlotCandidate(candidates, node, input, composer, 95 - depth * 7, 'attach');
-    }
-  }
-
-  for (const selector of [
-    '[data-slot*="trailing" i]',
-    '[data-slot*="action" i]',
-    '[class*="trailing-actions" i]',
-    '[class*="composer-actions" i]',
-    '[class*="input-buttons" i]',
-    '[class*="action-row" i]',
-  ]) {
-    for (const node of composer.querySelectorAll<HTMLElement>(selector)) {
-      addSlotCandidate(candidates, node, input, composer, 75, 'labelled-row');
-    }
-  }
-
-  // Last structural fallback: compact rows inside the composer that contain
-  // controls. The hit test still has the final say.
-  const descendants = Array.from(composer.querySelectorAll<HTMLElement>('div, section')).slice(0, 120);
-  for (const node of descendants) {
-    if (!node.querySelector('button, [role="button"], input[type="submit"]')) continue;
-    const rect = node.getBoundingClientRect();
-    if (rect.height > 64 || rect.width < 60) continue;
-    addSlotCandidate(candidates, node, input, composer, 35, 'button-row');
-  }
-
-  return [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, 12);
-}
-
-/** True when the visible pixel at the chip's centre belongs to the chip. */
-function isHostHit(hit: Element | null, host: HTMLElement): boolean {
-  if (!hit) return false;
-  if (hit === host || host.contains(hit)) return true;
-  const root = hit.getRootNode();
-  return root instanceof ShadowRoot && root.host === host;
-}
-
-/** `elementFromPoint` stops at the outer shadow host; drill into open roots. */
-function deepElementFromPoint(x: number, y: number): Element | null {
-  let element = document.elementFromPoint(x, y);
-  while (element?.shadowRoot) {
-    const inner = element.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === element) break;
-    element = inner;
-  }
-  return element;
-}
-
-function hostIsClickable(host: HTMLElement): boolean {
-  const rect = host.getBoundingClientRect();
-  if (rect.width < 8 || rect.height < 8) return false;
-  const x = rect.left + rect.width / 2;
-  const y = rect.top + rect.height / 2;
-  if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
-  return isHostHit(deepElementFromPoint(x, y), host);
-}
-
-/**
- * Try one row for real: insert the chip, force layout, and hit-test its centre.
- * A covered candidate is removed and the next one is tried. This is the check
- * that catches ChatGPT's `composer-accessory` overlay, which is invisible to
- * selector-based logic and swallowed clicks on the left-hand attach row.
- *
- * This runs only when a row is first chosen. A locked placement is never
- * re-tested, so a tooltip or ripple cannot evict it later.
- */
-function insertHostInSlot(
-  host: HTMLElement,
-  container: HTMLElement,
-  edge: LauncherEdge,
-  composer: HTMLElement,
-): boolean {
-  try {
-    applyHostStyles(host, 'inline');
-    host.style.setProperty('opacity', '0', 'important');
-    insertAtEdge(host, container, edge);
-
-    const hostRect = host.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const composerRect = composer.getBoundingClientRect();
-    const slack = 8;
-    const outsideRow =
-      hostRect.width < 8 ||
-      hostRect.height < 8 ||
-      hostRect.left < containerRect.left - slack ||
-      hostRect.right > containerRect.right + slack ||
-      hostRect.top < containerRect.top - slack ||
-      hostRect.bottom > containerRect.bottom + slack;
-    // A tight row may legitimately hug the chip; what matters is that the chip
-    // is still inside the composer and is the element receiving its own clicks.
-    const outsideComposer =
-      hostRect.left < composerRect.left - 12 ||
-      hostRect.right > composerRect.right + 12 ||
-      hostRect.top < composerRect.top - 160 ||
-      hostRect.bottom > composerRect.bottom + 160;
-
-    if (outsideRow || outsideComposer || !hostIsClickable(host)) {
-      host.remove();
-      return false;
-    }
-
-    host.style.setProperty('opacity', '1', 'important');
-    return true;
-  } catch {
-    host.remove();
-    return false;
-  }
-}
-
-/**
- * The floating fallback is one deterministic corner and never chases overlays.
- * Probing four corners used to make the chip hop to another corner whenever a
- * page toast happened to cover the previous one.
- */
 function placeFloating(host: HTMLElement): void {
   applyHostStyles(host, 'floating');
   host.style.setProperty('opacity', '1', 'important');
-  if (host.parentElement !== document.body) {
-    (document.body ?? document.documentElement).appendChild(host);
-  }
+  const container = document.body ?? document.documentElement;
+  if (host.parentElement !== container) container.appendChild(host);
 }
 
-/** Put the chip back after a failed attempt to move it to a better row. */
-function restoreLauncherPlacement(host: HTMLElement): void {
-  const placement = launcherPlacement;
-  if (!placement) return;
-  if (placement.mode === 'floating') {
-    placeFloating(host);
-    return;
-  }
-  if (placement.container?.isConnected && placement.container.getClientRects().length > 0) {
-    host.style.setProperty('opacity', '1', 'important');
-    insertAtEdge(host, placement.container, placement.edge);
-  }
-}
-
-function sameComposer(a: HTMLElement, b: HTMLElement): boolean {
-  return a === b || a.contains(b) || b.contains(a);
-}
-
-/**
- * A composer can be mid-animation when the first placement is attempted. The
- * adapter's own row is authoritative: wait for it to become measurable instead
- * of locking a different row that happens to exist on this frame.
- */
-function preferredLauncherSlot(input: HTMLElement, composer: HTMLElement): AdapterSlot | null {
-  const slot = adapter.launcherSlot?.(input);
-  if (!slot) return null;
-  return isPotentialSlot(slot.container, input, composer) ? slot : null;
-}
-
-/** Where the chip should live: the adapter's row, a scored fallback, or a corner. */
+/** Keeps the shortcut button anchored to the bottom-right corner whenever a prompt box is present. */
 function mountLauncher(): void {
   const { host } = ensureLauncherHost();
   if (!launcherHost) return;
 
   if (!settings.showLauncher || !match) {
     host.remove();
-    launcherPlacement = null;
-    launcherComposer = null;
-    launcherHiddenSince = 0;
-    launcherRowGoneSince = 0;
-    launcherWarmupUntil = 0;
-    launcherWarmupStarted = false;
-    preferredSlotGivenUp = false;
     if (launcher) launcher.hidden = true;
     return;
   }
 
-  // While the editor is open the chip stays visible. Its verified row is kept,
-  // so opening and closing never starts a new placement search.
   if (launcher) launcher.hidden = false;
-  const input = match.element;
-  const composer = composerFor(input);
-
-  // A rebuilt box often contains the old one (or vice versa). Only a genuinely
-  // different composer invalidates the row; the opening grace window belongs to
-  // the page load, so hydration churn cannot keep extending it.
-  if (!launcherComposer || !sameComposer(launcherComposer, composer)) {
-    const firstWindow = !launcherWarmupStarted;
-    launcherComposer = composer;
-    launcherPlacement = null;
-    launcherHiddenSince = 0;
-    launcherRowGoneSince = 0;
-    if (firstWindow) {
-      launcherWarmupUntil = Date.now() + PREFERRED_SLOT_GRACE_MS;
-      launcherWarmupStarted = true;
-      preferredSlotGivenUp = false;
-    }
-  } else if (launcherPlacement && !sameComposer(launcherPlacement.composer, composer)) {
-    launcherPlacement = null;
-    launcherHiddenSince = 0;
-    launcherRowGoneSince = 0;
+  const container = document.body ?? document.documentElement;
+  const needsPlace =
+    host.parentElement !== container || !host.classList.contains('gci-floating');
+  if (needsPlace) {
+    placeFloating(host);
+    recordHealth('launcher', 'floating', true);
   }
-
-  if (settings.launcherMode === 'floating') {
-    if (launcherPlacement?.mode !== 'floating' || host.parentElement !== document.body) {
-      placeFloating(host);
-    }
-    launcherPlacement = { composer, mode: 'floating', container: null, edge: 'end', source: 'floating' };
-    return;
-  }
-
-  const preferred = preferredLauncherSlot(input, composer);
-
-  // Keep a verified placement. The browser already keeps an inline chip glued to
-  // its row; re-running candidate scoring on every mutation is what let a
-  // transient overlay or a half-rendered row move the chip to the other side.
-  if (launcherPlacement?.mode === 'inline' && launcherPlacement.container) {
-    const { container, edge, source } = launcherPlacement;
-    const sameRow = preferred?.container === container;
-    if (!container.isConnected) {
-      // React can replace an action row during hydration; a new row often
-      // arrives within a frame. Only a lasting disconnect is a real move.
-      if (!launcherRowGoneSince) launcherRowGoneSince = Date.now();
-      if (Date.now() - launcherRowGoneSince < 200) {
-        scheduleLauncherRetry(150);
-        return;
-      }
-      launcherPlacement = null;
-      launcherRowGoneSince = 0;
-      launcherHiddenSince = 0;
-    } else if (container.getClientRects().length === 0) {
-      launcherRowGoneSince = 0;
-      // The site hides the row while a menu is open or the composer collapses.
-      // Stay with it for a beat; only a lasting hide counts as a real change.
-      if (!launcherHiddenSince) launcherHiddenSince = Date.now();
-      if (Date.now() - launcherHiddenSince < 2000) {
-        scheduleLauncherRetry();
-        return;
-      }
-      launcherPlacement = null;
-      launcherHiddenSince = 0;
-    } else {
-      launcherRowGoneSince = 0;
-      launcherHiddenSince = 0;
-      // Host controls are added and removed around the chip. Put it back on the
-      // same stable edge instead of re-scoring; this is the only move allowed.
-      if (host.parentElement !== container || !isAtEdge(host, container, edge)) {
-        insertAtEdge(host, container, edge);
-        // Re-ending the row can cover a page menu for one frame; retry in place.
-        if (!hostIsClickable(host)) scheduleLauncherRetry();
-      }
-      launcherPlacement.composer = composer;
-      // The adapter row is the final answer. A scored row may still be upgraded
-      // if the adapter row appears after its warm-up window expired.
-      if (source === 'adapter' ? !preferred || sameRow : !preferred) return;
-    }
-  } else if (launcherPlacement?.mode === 'floating') {
-    // A floating chip stays put unless the adapter row becomes available; that
-    // is the one visible move worth making, and it happens at most once.
-    if (!preferred) {
-      if (host.parentElement === document.body) return;
-      placeFloating(host);
-      return;
-    }
-  }
-
-  if (preferred) {
-    if (insertHostInSlot(host, preferred.container, preferred.edge, composer)) {
-      launcherPlacement = {
-        composer,
-        mode: 'inline',
-        container: preferred.container,
-        edge: preferred.edge,
-        source: 'adapter',
-      };
-      launcherHiddenSince = 0;
-      launcherWarmupUntil = 0;
-      preferredSlotGivenUp = false;
-      recordHealth('launcher', 'inline:adapter', true);
-      return;
-    }
-    // The row exists but cannot take a clickable child this frame. Keep the old
-    // placement if there is one and retry here rather than falling through to a
-    // different row.
-    if (launcherPlacement) {
-      restoreLauncherPlacement(host);
-      scheduleLauncherRetry(120);
-      return;
-    }
-    if (!preferredSlotGivenUp && Date.now() < launcherWarmupUntil) {
-      host.remove();
-      if (launcher) launcher.hidden = true;
-      scheduleLauncherRetry(120);
-      return;
-    }
-    preferredSlotGivenUp = true;
-  }
-
-  // A site with an adapter slot never locks a guessed row during the opening
-  // frames: a transient extra row is exactly what made the chip move between
-  // reloads. After the grace period the user still gets a chip.
-  if (adapter.launcherSlot && !preferredSlotGivenUp) {
-    if (Date.now() < launcherWarmupUntil) {
-      host.remove();
-      if (launcher) launcher.hidden = true;
-      scheduleLauncherRetry(120);
-      return;
-    }
-    preferredSlotGivenUp = true;
-  }
-
-  for (const candidate of collectLauncherCandidates(input)) {
-    if (!insertHostInSlot(host, candidate.container, candidate.edge, composer)) continue;
-    launcherPlacement = {
-      composer,
-      mode: 'inline',
-      container: candidate.container,
-      edge: candidate.edge,
-      source: 'scored',
-    };
-    launcherHiddenSince = 0;
-    recordHealth('launcher', `inline:${candidate.source}`, true);
-    return;
-  }
-
-  placeFloating(host);
-  launcherPlacement = { composer, mode: 'floating', container: null, edge: 'end', source: 'floating' };
-  recordHealth('launcher', 'floating', false);
 }
 
 function updateLauncherVisibility(): void {
@@ -1647,7 +1134,6 @@ function observeComposer(): void {
   if (!box || typeof ResizeObserver === 'undefined') return;
   composerObserver = new ResizeObserver(() => {
     if (isOpen) layoutPanel();
-    else mountLauncher();
   });
   composerObserver.observe(box);
 }
@@ -1657,9 +1143,6 @@ function scheduleLayout(): void {
   layoutQueued = true;
   requestAnimationFrame(() => {
     layoutQueued = false;
-    // Re-check the inline chip after a scroll/resize: its row may have moved,
-    // or a page overlay may now cover it.
-    if (!isOpen) mountLauncher();
     if (isOpen) {
       layoutPanel();
       updateTheme();
@@ -1777,9 +1260,10 @@ function onDocumentPointerDown(event: PointerEvent): void {
   if (!isOpen || !(target instanceof Node)) return;
 
   if (dock) {
-    // Docked: clicks inside the box (our editor, the site's own buttons) keep
-    // it open, and so do our own overlay pieces.
+    // Docked: clicks inside the box (our editor, the site's own buttons) or on
+    // the launcher keep the pointerdown from closing before click toggles it.
     if (dock.box.contains(target)) return;
+    if (launcherHost?.contains(target)) return;
     if (overlayHost?.contains(target)) return;
     closePanel(false);
     return;
@@ -1817,11 +1301,7 @@ function status() {
     selector: match?.selector ?? null,
     open: isOpen,
     docked: Boolean(dock),
-    launcher: !launcherMounted
-      ? 'hidden'
-      : launcherHost?.classList.contains('gci-inline')
-        ? 'inline'
-        : 'floating',
+    launcher: !launcherMounted ? 'hidden' : 'floating',
     repair: hasRepairDescriptor(),
     url: location.href,
     /** What the Send button would click — the thing to check when sending fails. */
@@ -1868,17 +1348,8 @@ export function start(siteAdapter: SiteAdapter): void {
 
   onSettingsChanged((next) => {
     const wrapChanged = next.wrapLines !== settings.wrapLines;
-    const placementChanged = next.launcherMode !== settings.launcherMode;
     const panelModeChanged = next.panelMode !== settings.panelMode;
     settings = next;
-    if (placementChanged) {
-      launcherPlacement = null;
-      launcherComposer = null;
-      launcherHiddenSince = 0;
-      launcherWarmupUntil = Date.now() + PREFERRED_SLOT_GRACE_MS;
-      launcherWarmupStarted = true;
-      preferredSlotGivenUp = false;
-    }
     syncControls();
     updateLauncherTitle();
     updateLauncherVisibility();

@@ -26,8 +26,8 @@ import {
   composerBoxHeight,
   composerRow,
   panelIsDocked,
-  launcherGeometry,
   launcherInComposer,
+  launcherIsFloating,
   visibleEditorOverlays,
 } from './harness';
 
@@ -112,9 +112,9 @@ test('clicking away closes the editor without losing the code', async ({ page })
   await expect(composerRow(page)).toBeVisible();
   expect(await panelIsDocked(page)).toBe(false);
   expect(await promptLines(page)).toEqual([]);
-  // The chip comes back into the composer's own action row, not to viewport
-  // coordinates left over from the editor.
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
+  // The launcher remains in the bottom-right corner, outside the composer.
+  await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
+  expect(await launcherInComposer(page)).toBe(false);
 
   // Reopening brings the code back: nothing was thrown away.
   await openEditor(page);
@@ -133,103 +133,65 @@ test('Gemini’s own collapse control closes the editor', async ({ page }) => {
   expect(await panelIsDocked(page)).toBe(false);
 });
 
-test('keeps the chip in the composer when the box grows on its own', async ({ page }) => {
+test('shows the launcher only at the bottom right corner, not inside the composer', async ({ page }) => {
   await page.goto(`${FIXTURES}/gemini-mock.html`);
   await expect(launcher(page)).toBeVisible();
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
+  await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
+  expect(await launcherInComposer(page)).toBe(false);
 
-  const before = await launcherGeometry(page);
-  expect(before).not.toBeNull();
-  expect(before!.pillTop).toBeGreaterThanOrEqual(before!.boxTop);
-  expect(before!.pillBottom).toBeLessThanOrEqual(before!.boxBottom);
-
-  // A prompt box growing the way Gemini's does when a prompt runs to several
-  // lines: no scroll, no resize event, just layout.
-  await page.evaluate(() => {
-    const box = document.getElementById('prompt-editor');
-    if (!box) return;
-    box.textContent = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join('\n');
-    box.dispatchEvent(new Event('input', { bubbles: true }));
+  const hostInfo = await page.locator('#gci-root').evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      parentTag: el.parentElement?.tagName.toLowerCase() ?? null,
+      position: style.position,
+      right: style.right,
+      bottom: style.bottom,
+    };
   });
+  expect(hostInfo.parentTag).toBe('body');
+  expect(hostInfo.position).toBe('fixed');
+  expect(hostInfo.right).toBe('20px');
+  expect(hostInfo.bottom).toBe('20px');
 
-  // The browser laid the chip out with the action row, so it is still inside
-  // the (now taller) box without any coordinate update.
-  await expect
-    .poll(async () => {
-      const geometry = await launcherGeometry(page);
-      return geometry
-        ? geometry.inComposer &&
-            geometry.pillTop >= geometry.boxTop &&
-            geometry.pillBottom <= geometry.boxBottom
-        : false;
-    }, { timeout: 3000 })
-    .toBe(true);
+  const box = await launcher(page).boundingBox();
+  const viewport = page.viewportSize();
+  expect(box).not.toBeNull();
+  expect(viewport).not.toBeNull();
+  expect(Math.round(viewport!.width - (box!.x + box!.width))).toBe(20);
+  expect(Math.round(viewport!.height - (box!.y + box!.height))).toBe(20);
 });
 
-test('keeps the chip pinned when Gemini swaps controls in its action row', async ({ page }) => {
+test('keeps the launcher pinned at the bottom right corner when the prompt box changes', async ({ page }) => {
   await page.goto(`${FIXTURES}/gemini-mock.html`);
   await expect(launcher(page)).toBeVisible();
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
+  await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
 
-  const chipX = () =>
-    page.locator('#gci-root').evaluate((el) => Math.round(el.getBoundingClientRect().x));
-  const startX = await chipX();
+  const before = await launcher(page).boundingBox();
+  expect(before).not.toBeNull();
 
-  // Gemini swaps microphone and send controls in the trailing row as the
-  // prompt goes from empty to typed. Those controls grow the row leftwards,
-  // away from the edge the chip owns; the chip itself must not move.
-  for (let i = 0; i < 3; i += 1) {
-    await page.evaluate(() => {
-      const trailing = document.querySelector('.trailing-actions-wrapper');
-      const send = document.querySelector('.send-button');
-      if (!trailing || !send) return;
+  // Prompt box grows to several lines and host swaps controls in its action row.
+  await page.evaluate(() => {
+    const box = document.getElementById('prompt-editor');
+    if (box) {
+      box.textContent = Array.from({ length: 8 }, (_, i) => `line ${i + 1}`).join('\n');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const trailing = document.querySelector('.trailing-actions-wrapper');
+    const send = document.querySelector('.send-button');
+    if (trailing && send) {
       const mic = document.createElement('button');
       mic.className = 'mic-probe';
       mic.setAttribute('aria-label', 'Microphone');
       mic.textContent = 'mic';
       trailing.insertBefore(mic, send);
-    });
-    await page.waitForTimeout(450);
-    expect(await chipX()).toBe(startX);
-
-    await page.evaluate(() => document.querySelector('.mic-probe')?.remove());
-    await page.waitForTimeout(450);
-    expect(await chipX()).toBe(startX);
-  }
-
-  // The host rebuilding the row's children must not re-score the page or move
-  // the chip to another row; it goes back to the same stable edge.
-  await page.evaluate(() => {
-    const trailing = document.querySelector('.trailing-actions-wrapper');
-    const send = document.querySelector('.send-button');
-    if (!trailing || !send) return;
-    trailing.replaceChildren(send.cloneNode(true));
+    }
   });
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
-  await expect.poll(async () => (await chipX()) === startX, { timeout: 3000 }).toBe(true);
-});
+  await page.waitForTimeout(450);
 
-/* ── tests ─────────────────────────────────────────────────────────────── */
-
-test('shows the launcher inside the prompt box action row', async ({ page }) => {
-  await page.goto(`${FIXTURES}/gemini-mock.html`);
-  await expect(launcher(page)).toBeVisible();
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
-
-  const geometry = await launcherGeometry(page);
-  expect(geometry).not.toBeNull();
-  expect(geometry!.inComposer).toBe(true);
-  expect(geometry!.pillTop).toBeGreaterThanOrEqual(geometry!.boxTop);
-  expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.boxBottom);
-  // No viewport coordinates on the host: the browser owns the placement.
-  const hostStyle = await page.locator('#gci-root').evaluate((el) => ({
-    position: getComputedStyle(el).position,
-    left: el.style.left,
-    top: el.style.top,
-  }));
-  expect(hostStyle.position).toBe('static');
-  expect(hostStyle.left).toBe('');
-  expect(hostStyle.top).toBe('');
+  expect(await launcherInComposer(page)).toBe(false);
+  expect(await launcherIsFloating(page)).toBe(true);
+  const after = await launcher(page).boundingBox();
+  expect(after).toEqual(before);
 });
 
 test('keeps the launcher visible while the editor is open and uses it to close', async ({ page }) => {

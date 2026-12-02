@@ -16,28 +16,18 @@ import {
 } from './harness';
 
 function host(page: import('@playwright/test').Page): Promise<{
+  inBody: boolean;
+  isFloating: boolean;
   inActions: boolean;
-  parentClass: string | null;
   position: string | null;
 } | null> {
   return page.evaluate(() => {
-    const findHost = (root: Document | ShadowRoot): HTMLElement | null => {
-      const direct = root.querySelector<HTMLElement>('#gci-root');
-      if (direct) return direct;
-      for (const element of Array.from(root.querySelectorAll('*'))) {
-        const shadow = (element as HTMLElement).shadowRoot;
-        if (shadow) {
-          const found = findHost(shadow);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    const element = findHost(document);
+    const element = document.getElementById('gci-root');
     if (!element) return null;
     return {
-      inActions: Boolean(element.parentElement?.classList.contains('actions')),
-      parentClass: element.parentElement?.className ?? null,
+      inBody: element.parentElement === document.body,
+      isFloating: element.classList.contains('gci-floating'),
+      inActions: Boolean(element.closest('.actions, [data-slot]')),
       position: getComputedStyle(element).position,
     };
   });
@@ -56,17 +46,20 @@ function promptText(page: import('@playwright/test').Page): Promise<string> {
 test('re-attaches and keeps working after the composer is rebuilt with new ids and classes', async ({ page }) => {
   await page.goto(`${FIXTURES}/chaos-mock.html`);
   await expect(launcher(page)).toBeVisible();
-  await expect.poll(async () => (await host(page))?.inActions, { timeout: 3000 }).toBe(true);
+  await expect.poll(async () => (await host(page))?.isFloating, { timeout: 3000 }).toBe(true);
+  expect((await host(page))?.inActions).toBe(false);
 
   await page.locator('#rebuild').click();
 
   // The old composer is gone. The new one has a different id, different class
   // names, no ProseMirror class and no role attribute — only a stable send
-  // label and a visible editable. The scorer has to find it, and the chip has
-  // to land in the new action row.
-  await expect.poll(async () => (await host(page))?.inActions, { timeout: 5000 }).toBe(true);
+  // label and a visible editable. The scorer has to find it, and the launcher
+  // stays in the bottom-right corner.
+  await expect.poll(async () => (await host(page))?.isFloating, { timeout: 5000 }).toBe(true);
   const placement = await host(page);
-  expect(placement?.position).toBe('static');
+  expect(placement?.inBody).toBe(true);
+  expect(placement?.inActions).toBe(false);
+  expect(placement?.position).toBe('fixed');
 
   await openEditor(page);
   await writeSample(page);
@@ -90,8 +83,9 @@ test('user can pick the real prompt box and the choice survives a reload', async
   await page.locator('#prompt-input').click();
   await expect(page.locator('.gci-toast')).toContainText('Prompt box saved');
 
-  // The chip is now attached to the real action row.
-  await expect.poll(async () => (await host(page))?.inActions, { timeout: 5000 }).toBe(true);
+  // The launcher stays at the bottom-right corner, not inside the composer.
+  await expect.poll(async () => (await host(page))?.isFloating, { timeout: 5000 }).toBe(true);
+  expect((await host(page))?.inActions).toBe(false);
 
   // Insert goes into the real composer, not the decoy that won the hint list.
   await openEditor(page);
@@ -105,7 +99,7 @@ test('user can pick the real prompt box and the choice survives a reload', async
   // cannot take over again.
   await page.reload();
   await expect(launcher(page)).toBeVisible();
-  await expect.poll(async () => (await host(page))?.inActions, { timeout: 5000 }).toBe(true);
+  await expect.poll(async () => (await host(page))?.isFloating, { timeout: 5000 }).toBe(true);
 
   await openEditor(page);
   await writeSample(page);
@@ -115,75 +109,16 @@ test('user can pick the real prompt box and the choice survives a reload', async
   expect(await page.locator('#decoy').innerText()).toBe('');
 });
 
-test('waits for the adapter action row instead of locking a provisional row', async ({ page }) => {
-  // Record every visible chip placement from the first frame. A chip that
-  // appears in the provisional row and later moves would leave two entries.
-  await page.addInitScript(() => {
-    const scope = window as unknown as { __gciPlacements: string[] };
-    scope.__gciPlacements = [];
-    let previous = '';
-    const sample = () => {
-      const host = document.getElementById('gci-root');
-      const parent = host?.parentElement ?? null;
-      const rect = host?.getBoundingClientRect();
-      const key = host
-        ? JSON.stringify({
-            slot: parent?.getAttribute('data-slot') ?? null,
-            parent: parent === document.body ? 'body' : parent?.className?.toString() ?? null,
-            box: rect ? [Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)] : null,
-          })
-        : '';
-      if (key && key !== previous) {
-        scope.__gciPlacements.push(key);
-        previous = key;
-      }
-    };
-    // Mutation callbacks are not throttled in background tabs like setInterval.
-    new MutationObserver(sample).observe(document, { childList: true, subtree: true });
-    sample();
-  });
-
-  await page.goto(`${FIXTURES}/late-slot-mock.html`);
-  await page.bringToFront();
-  await expect(launcher(page)).toBeVisible();
-  await expect
-    .poll(
-      () =>
-        page.evaluate(
-          () => document.getElementById('gci-root')?.parentElement?.getAttribute('data-slot') ?? null,
-        ),
-      { timeout: 4000 },
-    )
-    .toBe('composer-trailing-actions');
-
-  const placements = await page.evaluate(
-    () => (window as unknown as { __gciPlacements: string[] }).__gciPlacements,
-  );
-  const parsed = placements.map(
-    (entry) => JSON.parse(entry) as { slot: string | null; parent: string | null; box: number[] },
-  );
-  expect(parsed.length).toBeGreaterThan(0);
-  // The first visible placement is already the adapter row, and it never moves.
-  expect(parsed[0].slot).toBe('composer-trailing-actions');
-  expect(parsed.every((entry) => entry.slot === 'composer-trailing-actions')).toBe(true);
-  expect(parsed.every((entry) => entry.parent !== 'body')).toBe(true);
-  expect(new Set(parsed.map((entry) => entry.box.join(','))).size).toBe(1);
-});
-
-test('rejects a covered action row and uses the clear row', async ({ page }) => {
-  await page.goto(`${FIXTURES}/placement-mock.html`);
-  await expect(launcher(page)).toBeVisible();
-
-  // The left attach row is covered by an overlay. A selector-only placement
-  // chooses it; the hit test must reject it and use the clear trailing row.
-  await expect
-    .poll(async () => (await host(page))?.parentClass?.includes('trailing') ?? false, {
-      timeout: 5000,
-    })
-    .toBe(true);
-  const placement = await host(page);
-  expect(placement?.position).toBe('static');
-  expect(placement?.parentClass).toContain('actions');
+test('keeps the launcher in the bottom-right corner across late-slot and covered-row fixtures', async ({ page }) => {
+  for (const fixture of ['late-slot-mock.html', 'placement-mock.html']) {
+    await page.goto(`${FIXTURES}/${fixture}`);
+    await expect(launcher(page)).toBeVisible();
+    await expect.poll(async () => (await host(page))?.isFloating, { timeout: 4000 }).toBe(true);
+    const placement = await host(page);
+    expect(placement?.inBody).toBe(true);
+    expect(placement?.inActions).toBe(false);
+    expect(placement?.position).toBe('fixed');
+  }
 
   await openEditor(page);
   await writeSample(page);
@@ -199,7 +134,7 @@ test('popup diagnostics reports the active adapter and prompt-box state', async 
   const popup = await openPopup(context);
   await expect(popup.locator('#status-site')).toHaveText('ChatGPT');
   await expect(popup.locator('#status-input')).toContainText('Found');
-  await expect(popup.locator('#status-launcher')).toHaveText('inline');
+  await expect(popup.locator('#status-launcher')).toHaveText('floating');
   await expect(popup.locator('#status-send')).toContainText(/send/i);
   expect(await popup.locator('#status-note').textContent()).toContain('Nothing leaves this browser');
 });

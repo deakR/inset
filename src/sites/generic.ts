@@ -29,11 +29,6 @@ export const genericAdapter: SiteAdapter = {
     'button[aria-label="Submit" i]',
     'button[type="submit"]',
   ],
-  attachSelectors: [
-    'button[aria-label*="Add" i]',
-    'button[aria-label*="Attach" i]',
-    'button[aria-label*="Upload" i]',
-  ],
   composerSelectors: ['form', 'main', '[class*="composer"]'],
   theme: { accent: '#1a73e8', accentDark: '#8ab4f8' },
   copy: { sent: 'Sent', insertHint: 'Insert into the prompt box' },

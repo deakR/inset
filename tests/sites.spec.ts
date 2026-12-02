@@ -11,6 +11,7 @@ import {
   expect,
   FIXTURES,
   launcher,
+  launcherIsFloating,
   panel,
   insertButton,
   openEditor,
@@ -66,77 +67,37 @@ function promptSendDisabled(page: import('@playwright/test').Page): Promise<bool
   });
 }
 
-function launcherParentClass(page: import('@playwright/test').Page): Promise<string | null> {
+function launcherInComposerOrActions(page: import('@playwright/test').Page): Promise<boolean> {
   return page.evaluate(() => {
-    const findHost = (root: Document | ShadowRoot): HTMLElement | null => {
-      const direct = root.querySelector<HTMLElement>('#gci-root');
-      if (direct) return direct;
-      for (const element of Array.from(root.querySelectorAll('*'))) {
-        const shadow = (element as HTMLElement).shadowRoot;
-        if (shadow) {
-          const found = findHost(shadow);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    return findHost(document)?.parentElement?.className?.toString() ?? null;
-  });
-}
-
-function launcherSlot(page: import('@playwright/test').Page): Promise<boolean> {
-  return page.evaluate(() => {
-    const findHost = (root: Document | ShadowRoot): HTMLElement | null => {
-      const direct = root.querySelector<HTMLElement>('#gci-root');
-      if (direct) return direct;
-      for (const element of Array.from(root.querySelectorAll('*'))) {
-        const shadow = (element as HTMLElement).shadowRoot;
-        if (shadow) {
-          const found = findHost(shadow);
-          if (found) return found;
-        }
-      }
-      return null;
-    };
-    const host = findHost(document);
-    return Boolean(host?.parentElement?.classList.contains('actions'));
+    const host = document.getElementById('gci-root');
+    if (!host) return false;
+    return Boolean(host.closest('.actions, .attach-row, form, fieldset, [class*="composer"]'));
   });
 }
 
 for (const site of SITES) {
-  test(`${site.name}: inline launcher, adapter detection and fenced insert`, async ({ page }) => {
+  test(`${site.name}: bottom-right launcher, adapter detection and fenced insert`, async ({ page }) => {
     await page.goto(`${FIXTURES}/${site.file}`);
     await expect(launcher(page)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.dataset.gciAdapter)).toBe(site.adapter);
-    await expect.poll(() => launcherSlot(page), { timeout: 3000 }).toBe(true);
-    if (site.adapter === 'chatgpt') {
-      // The left tool row is preferred when it has room for the chip.
-      await expect.poll(() => launcherParentClass(page)).toContain('attach-row');
-    }
+    await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
+    expect(await launcherInComposerOrActions(page)).toBe(false);
 
-    // The launcher is the host's own action-row child, not a viewport overlay.
+    // The launcher is anchored to the bottom-right viewport corner.
     const placement = await page.evaluate(() => {
-      const findHost = (root: Document | ShadowRoot): HTMLElement | null => {
-        const direct = root.querySelector<HTMLElement>('#gci-root');
-        if (direct) return direct;
-        for (const element of Array.from(root.querySelectorAll('*'))) {
-          const shadow = (element as HTMLElement).shadowRoot;
-          if (shadow) {
-            const found = findHost(shadow);
-            if (found) return found;
-          }
-        }
-        return null;
-      };
-      const host = findHost(document);
+      const host = document.getElementById('gci-root');
       const style = host ? getComputedStyle(host) : null;
       return {
         position: style?.position ?? null,
-        parentClass: host?.parentElement?.className ?? null,
+        right: style?.right ?? null,
+        bottom: style?.bottom ?? null,
+        parentTag: host?.parentElement?.tagName.toLowerCase() ?? null,
       };
     });
-    expect(placement.position).toBe('static');
-    expect(placement.parentClass).toContain('actions');
+    expect(placement.position).toBe('fixed');
+    expect(placement.right).toBe('20px');
+    expect(placement.bottom).toBe('20px');
+    expect(placement.parentTag).toBe('body');
 
     await openEditor(page);
     await expect(panel(page)).toBeVisible();
@@ -162,8 +123,8 @@ for (const site of SITES) {
     expect(text).toContain('```');
     expect(await promptSendDisabled(page)).toBe(false);
 
-    // The chip comes back into the same action row after the panel closes.
-    await expect.poll(() => launcherSlot(page), { timeout: 3000 }).toBe(true);
+    // The launcher remains at the bottom-right corner after the panel closes.
+    await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
   });
 
   test(`${site.name}: insert can be sent through the site's own button`, async ({ page }) => {

@@ -81,34 +81,7 @@ export function launcherInComposer(page: Page): Promise<boolean> {
   });
 }
 
-/** Geometry used to prove the chip cannot be left behind by a re-layout. */
-export function launcherGeometry(page: Page): Promise<{
-  inComposer: boolean;
-  parentTag: string | null;
-  boxTop: number;
-  boxBottom: number;
-  pillTop: number;
-  pillBottom: number;
-} | null> {
-  return page.evaluate(() => {
-    const host = document.getElementById('gci-root');
-    const pill = host?.shadowRoot?.querySelector('.gci-launcher');
-    const box = document.querySelector('.text-input-field');
-    if (!host || !pill || !box) return null;
-    const boxRect = box.getBoundingClientRect();
-    const pillRect = pill.getBoundingClientRect();
-    return {
-      inComposer: box.contains(host),
-      parentTag: host.parentElement?.tagName.toLowerCase() ?? null,
-      boxTop: Math.round(boxRect.top),
-      boxBottom: Math.round(boxRect.bottom),
-      pillTop: Math.round(pillRect.top),
-      pillBottom: Math.round(pillRect.bottom),
-    };
-  });
-}
-
-/** Whether the launcher host is the viewport-anchored fallback. */
+/** Whether the launcher host is anchored to the viewport corner. */
 export function launcherIsFloating(page: Page): Promise<boolean> {
   return page.evaluate(() => {
     const host = document.getElementById('gci-root');

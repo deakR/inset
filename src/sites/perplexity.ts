@@ -17,11 +17,6 @@ export const perplexityAdapter: SiteAdapter = {
     '[data-testid="submit-button"]',
     'button[type="submit"]',
   ],
-  attachSelectors: [
-    'button[aria-label*="Add files" i]',
-    'button[aria-label*="Attach" i]',
-    'button[aria-label*="Upload" i]',
-  ],
   composerSelectors: ['form', '[class*="composer"]', '[class*="search"]'],
   theme: { accent: '#20808d', accentDark: '#6fd3df' },
   copy: { sent: 'Sent to Perplexity', insertHint: 'Insert into the prompt box' },

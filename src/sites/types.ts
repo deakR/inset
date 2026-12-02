@@ -17,23 +17,13 @@ export interface ComposerShape {
   dockable: boolean;
 }
 
-export interface AdapterSlot {
-  container: HTMLElement;
-  /**
-   * The stable end of the row. The chip is pinned there, so host controls that
-   * appear and disappear at the other end cannot drag it sideways.
-   */
-  edge: 'start' | 'end';
-}
-
 export interface SiteAdapter {
   id: string;
   name: string;
   /** Ordered, but only hints: each one is still checked for visibility. */
   inputSelectors: string[];
   sendSelectors: string[];
-  attachSelectors: string[];
-  /** Container hints used for the floating panel and launcher fallback. */
+  /** Container hints used for the floating panel and composer dock fallback. */
   composerSelectors: string[];
   editorKind: EditorKind;
   supportsDock: boolean;
@@ -47,6 +37,4 @@ export interface SiteAdapter {
   };
   /** Optional adapter-specific shape detection. Returning null falls back. */
   composer?: (input: HTMLElement) => ComposerShape | null;
-  /** Optional adapter-specific action row for the launcher chip. */
-  launcherSlot?: (input: HTMLElement) => AdapterSlot | null;
 }

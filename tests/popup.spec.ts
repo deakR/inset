@@ -11,8 +11,6 @@ import {
   openPopup,
   panel,
   launcher,
-  launcherInComposer,
-  launcherIsFloating,
 } from './harness';
 
 test('populates settings from stored configuration', async ({ context, page }) => {
@@ -27,10 +25,10 @@ test('populates settings from stored configuration', async ({ context, page }) =
   await expect(language).toHaveValue('python');
 
   await expect(popup.locator('#launcher')).toBeChecked();
-  await expect(popup.locator('#placement')).toHaveValue('auto');
+  await expect(popup.locator('#placement')).toHaveCount(0);
   await expect(popup.locator('#editor-placement')).toHaveValue('auto');
   await expect(popup.locator('#shortcut')).toHaveValue('Ctrl+Shift+E');
-  await expect(popup.locator('#version')).toContainText('v2.0.2');
+  await expect(popup.locator('#version')).toContainText('v2.0.3');
 });
 
 test('changing floating button setting toggles launcher visibility', async ({ context, page }) => {
@@ -52,36 +50,6 @@ test('changing floating button setting toggles launcher visibility', async ({ co
   // Turning it back on restores the launcher
   await popup.locator('#launcher').check();
   await expect(launcher(page)).toBeVisible();
-});
-
-test('changing placement moves the launcher between composer and corner', async ({ context, page }) => {
-  await page.goto(FIXTURE_PAGE);
-  await expect(launcher(page)).toBeVisible();
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
-
-  const popup = await openPopup(context);
-  const placement = popup.locator('#placement');
-  await expect(placement).toHaveValue('auto');
-
-  // The fallback is one deterministic viewport corner, not a coordinate chase.
-  await placement.selectOption('floating');
-  await expect.poll(() => launcherIsFloating(page), { timeout: 3000 }).toBe(true);
-  await expect.poll(() => launcherInComposer(page)).toBe(false);
-  const floatingBox = await launcher(page).boundingBox();
-  const viewport = page.viewportSize();
-  expect(floatingBox).not.toBeNull();
-  expect(viewport).not.toBeNull();
-  expect(floatingBox!.x).toBeGreaterThan(viewport!.width - 100);
-  expect(floatingBox!.y).toBeGreaterThan(viewport!.height - 100);
-
-  // The choice is persisted.
-  await popup.reload();
-  await expect(popup.locator('#placement')).toHaveValue('floating');
-
-  // Back to auto: the chip returns to the composer's action row.
-  await popup.locator('#placement').selectOption('auto');
-  await expect.poll(() => launcherInComposer(page), { timeout: 3000 }).toBe(true);
-  await expect.poll(() => launcherIsFloating(page)).toBe(false);
 });
 
 test('changing shortcut setting configures the toggle hotkey and updates tooltip', async ({ context, page }) => {
@@ -140,7 +108,7 @@ test('select dropdown options have readable contrast in dark mode', async ({ con
   const popup = await openPopup(context);
   await popup.emulateMedia({ colorScheme: 'dark' });
 
-  for (const id of ['#language', '#placement', '#editor-placement', '#shortcut']) {
+  for (const id of ['#language', '#editor-placement', '#shortcut']) {
     const selectScheme = await popup.locator(id).evaluate((el) => {
       return getComputedStyle(el).colorScheme;
     });

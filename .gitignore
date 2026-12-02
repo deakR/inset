@@ -4,3 +4,6 @@ build/
 release/
 test-results/
 *.log
+
+# Local agent instructions (keep out of GitHub)
+AGENTS.md

@@ -64,12 +64,9 @@
 /* ── launcher pill ─────────────────────────────────────────────────────── */
 
 /*
- * The launch chip is normally a child of the composer's own action row. The
- * host element is the flex item; the button inside it therefore must not
- * position itself against the viewport. The `gci-floating` variant is the
- * fallback for sites whose action row cannot take a child.
+ * The launch chip sits in the bottom-right viewport corner. The host element
+ * provides fixed positioning; the button inside it stays static.
  */
-:host(.gci-inline) .gci-launcher,
 :host(.gci-floating) .gci-launcher {
   position: static;
   z-index: auto;

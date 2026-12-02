@@ -1,12 +1,5 @@
 import { ext } from './ext';
 
-/**
- * `auto` docks the chip into the site's own composer actions. `floating` keeps
- * it in the viewport corner for sites where the composer cannot take a child.
- * There is deliberately no coordinate picker: that was the source of the
- * inconsistent placements in v1.
- */
-export type LauncherMode = 'auto' | 'floating';
 /** How the editor panel opens: dock into the composer when possible, or float. */
 export type PanelMode = 'auto' | 'docked' | 'floating';
 
@@ -17,9 +10,8 @@ export interface Settings {
   wrapInFence: boolean;
   /** Wrap long lines inside the editor. */
   wrapLines: boolean;
-  /** Show the code launcher in the composer. */
+  /** Show the code launcher button in the bottom-right corner. */
   showLauncher: boolean;
-  launcherMode: LauncherMode;
   /** Editor placement. `auto` docks where the composer can take it. */
   panelMode: PanelMode;
   /** Shortcut combo to toggle editor, e.g. 'Ctrl+Shift+E'. */
@@ -39,7 +31,6 @@ export const DEFAULT_SETTINGS: Settings = {
   wrapInFence: true,
   wrapLines: false,
   showLauncher: true,
-  launcherMode: 'auto',
   panelMode: 'auto',
   shortcut: 'Ctrl+Shift+E',
   panelHeight: 340,
@@ -84,10 +75,6 @@ const STORAGE_KEY = 'settings';
 
 function normalizeSettings(value: Partial<Settings> | undefined): Settings {
   const merged = { ...DEFAULT_SETTINGS, ...(value ?? {}) };
-  // v1 stored coordinate placements; `auto` is the safe migration.
-  if (merged.launcherMode !== 'auto' && merged.launcherMode !== 'floating') {
-    merged.launcherMode = 'auto';
-  }
   if (merged.panelMode !== 'auto' && merged.panelMode !== 'docked' && merged.panelMode !== 'floating') {
     merged.panelMode = 'auto';
   }

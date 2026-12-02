@@ -19,11 +19,6 @@ export const claudeAdapter: SiteAdapter = {
     'button[aria-label^="Send" i]',
     '[data-testid="send-button"]',
   ],
-  attachSelectors: [
-    'button[aria-label*="Attach" i]',
-    'button[aria-label*="Upload" i]',
-    'button[aria-label*="Add content" i]',
-  ],
   composerSelectors: ['fieldset', 'form', '[data-testid="composer"]'],
   theme: { accent: '#d97757', accentDark: '#e7a087' },
   copy: { sent: 'Sent to Claude', insertHint: 'Insert into the prompt box' },
