@@ -8,11 +8,13 @@
  *                                                   submitted code is bundled
  *
  * `build/` is the store flavour of the extension (no source maps, no fixture
- * hosts) and both zips keep `manifest.json` at their root.
+ * hosts). The extension zip has `manifest.json` as a root entry. The source
+ * zip is the readable project, for the source-code step only.
  */
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -71,24 +73,66 @@ of on every page view, so it is deliberate. No code is fetched from anywhere but
 this package, and there is no \`eval\` or \`Function\` anywhere in the sources.
 `;
 
-function zip(fromDir, toFile) {
-  try {
-    execFileSync('tar', ['-a', '-c', '-f', toFile, '-C', fromDir, '.'], { stdio: 'inherit' });
-  } catch {
-    if (process.platform === 'win32') {
-      execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `Compress-Archive -Path '${path.join(fromDir, '*')}' -DestinationPath '${toFile}' -Force`,
-        ],
-        { stdio: 'inherit' },
-      );
-    } else {
-      execFileSync('zip', ['-q', '-r', toFile, '.'], { cwd: fromDir, stdio: 'inherit' });
-    }
+function crc32(buf) {
+  let c = ~0;
+  for (const byte of buf) {
+    c ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
   }
+  return ~c >>> 0;
+}
+
+/** Zip entries are `manifest.json`, never `./manifest.json`. AMO rejects the prefix. */
+async function listFiles(dir) {
+  const files = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...(await listFiles(full)));
+    else files.push(full);
+  }
+  return files;
+}
+
+async function zip(fromDir, toFile) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const full of (await listFiles(fromDir)).sort()) {
+    const name = path.relative(fromDir, full).replaceAll('\\', '/');
+    const data = await readFile(full);
+    const compressed = deflateRawSync(data);
+    const nameBuf = Buffer.from(name);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0);
+    cen.writeUInt16LE(20, 4);
+    cen.writeUInt16LE(20, 6);
+    cen.writeUInt16LE(8, 10);
+    cen.writeUInt32LE(crc, 16);
+    cen.writeUInt32LE(compressed.length, 20);
+    cen.writeUInt32LE(data.length, 24);
+    cen.writeUInt16LE(nameBuf.length, 28);
+    cen.writeUInt32LE(offset, 42);
+    parts.push(local, nameBuf, compressed);
+    central.push(cen, nameBuf);
+    offset += local.length + nameBuf.length + compressed.length;
+  }
+  const centralBuf = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(central.length / 2, 8);
+  end.writeUInt16LE(central.length / 2, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  await writeFile(toFile, Buffer.concat([...parts, centralBuf, end]));
 }
 
 await rm(buildDir, { recursive: true, force: true });
@@ -100,7 +144,7 @@ execFileSync(process.execPath, [path.join(root, 'build.mjs'), '--store', `--outd
   cwd: root,
   stdio: 'inherit',
 });
-zip(buildDir, path.join(releaseDir, `${base}.zip`));
+await zip(buildDir, path.join(releaseDir, `${base}.zip`));
 
 // The stores ask for a listing logo separately from the extension's own icons.
 await cp(
@@ -117,7 +161,7 @@ for (const dir of SOURCE_DIRS) {
   await cp(path.join(root, dir), path.join(sourceDir, dir), { recursive: true });
 }
 await writeFile(path.join(sourceDir, 'BUILD.md'), BUILD_NOTES);
-zip(sourceDir, path.join(releaseDir, `${base}-source.zip`));
+await zip(sourceDir, path.join(releaseDir, `${base}-source.zip`));
 await rm(sourceDir, { recursive: true, force: true });
 
 const made = (await readdir(releaseDir)).filter((name) => name.startsWith(base));
