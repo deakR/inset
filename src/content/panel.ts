@@ -1069,7 +1069,7 @@ async function doInsert(mode: 'insert' | 'send'): Promise<void> {
   } else {
     showToast(
       result.verified
-        ? `Inserted into the prompt box (${result.method})`
+        ? 'Inserted into the prompt box'
         : result.reason ?? 'Inserted — please double-check the prompt box',
       result.verified ? 'info' : 'error',
     );

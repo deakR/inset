@@ -91,7 +91,7 @@ Adding a site is an adapter in `src/sites/` plus a fixture in `fixtures/`; the g
 
 ## Privacy
 
-Everything runs locally. The extension has no backend, makes no analytics or telemetry requests, and stores settings, drafts and picked prompt boxes in the browser's local extension storage.
+Everything runs locally. The extension has no backend, makes no analytics or telemetry requests, and stores settings, drafts and picked prompt boxes in the browser's local extension storage. Details are in the [privacy policy](PRIVACY.md).
 
 ## License
 

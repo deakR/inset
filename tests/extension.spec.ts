@@ -255,7 +255,7 @@ test('uses the editor’s own paste pipeline when available', async ({ page }) =
     (window as unknown as { __gciMockHandlePaste: boolean }).__gciMockHandlePaste = true;
   });
   await insertSample(page);
-  await expect(toast(page)).toContainText('(paste)');
+  await expect(toast(page)).toHaveText('Inserted into the prompt box');
   expect(await promptLines(page)).toEqual(['```python', 'def add(a, b):', '    return a + b', '```']);
 });
 
@@ -265,7 +265,7 @@ test('inserts line by line when paste is not handled', async ({ page }) => {
   await page.goto(`${FIXTURES}/gemini-mock.html`);
   await page.evaluate(() => localStorage.setItem('gci-debug', '1'));
   await insertSample(page);
-  await expect(toast(page)).toContainText('(execCommand-lines)');
+  await expect(toast(page)).toHaveText('Inserted into the prompt box');
   expect(await promptLines(page)).toEqual(['```python', 'def add(a, b):', '    return a + b', '```']);
 
   // The ignored paste leaves the caret on the editor element, and on the real
@@ -290,8 +290,7 @@ test('waits for a paste that lands late instead of inserting twice', async ({ pa
   });
   await insertSample(page);
 
-  // Verified, so the toast names the strategy rather than asking for a check.
-  await expect(toast(page)).toContainText('(paste)');
+  await expect(toast(page)).toHaveText('Inserted into the prompt box');
   expect(await promptLines(page)).toEqual(['```python', 'def add(a, b):', '    return a + b', '```']);
 });
 

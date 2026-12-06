@@ -30,6 +30,7 @@ const base = `${manifest.name
 const SOURCE_FILES = [
   '.gitignore',
   'LICENSE',
+  'PRIVACY.md',
   'README.md',
   'build.mjs',
   'package-lock.json',

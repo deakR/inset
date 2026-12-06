@@ -3,7 +3,7 @@
   "name": "Inset",
   "short_name": "Inset",
   "version": "2.0.3",
-  "description": "A real code editor inside AI chat. Syntax highlighting, auto-indent and line numbers in any prompt box.",
+  "description": "A code editor with syntax highlighting for Gemini, ChatGPT, Claude, DeepSeek, Copilot, and Perplexity.",
   "permissions": ["storage", "clipboardWrite"],
   "browser_specific_settings": {
     "gecko": {
@@ -12,9 +12,6 @@
       "data_collection_permissions": {
         "required": ["none"]
       }
-    },
-    "gecko_android": {
-      "strict_min_version": "142.0"
     }
   },
   "icons": {
